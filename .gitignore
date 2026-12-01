@@ -52,3 +52,4 @@ android/app/keystore/*.jks
 tool/login-capture-raw.json
 .tmp-chrome-profile/
 *.skill
+*.apk.*
