@@ -15,30 +15,34 @@ class RCCourseApi extends Api {
     _tokens[user!.uid] = [bearerToken, lessonToken];
   }
 
-  static Future<Map<String, dynamic>?> getCourses() async {
+  /// 学习列表（v1 端点）。[userId] 不传时退回默认会话——数据类页面请显式传，
+  /// 以免切换账号后仍用旧账号的 Cookie 拉数据。
+  static Future<Map<String, dynamic>?> getCourses({String? userId}) async {
     final url = '/v/course_meta/learning_list/';
-    final response = await ApiService.sendRequest(url);
+    final response = await ApiService.sendRequest(url, userId: userId);
     return response?.data;
   }
 
   /// 获取正在上课的课程
-  static Future<List<dynamic>?> getOnLesson() async {
+  static Future<List<dynamic>?> getOnLesson({String? userId}) async {
     final url = '/api/v3/classroom/on-lesson';
-    final response = await ApiService.sendRequest(url);
+    final response = await ApiService.sendRequest(url, userId: userId);
     if (response?.data['code'] == 0) {
       return response?.data['data']['onLessonClassrooms'];
     }
     return null;
   }
 
-  static Future<List<Course>?> getCoursesList([List<dynamic>? onLessonCourses]) async {
+  static Future<List<Course>?> getCoursesList(
+      {List<dynamic>? onLessonCourses, String? userId}) async {
     late Map<String, dynamic>? courses;
     if (onLessonCourses == null) {
-      final results = await Future.wait([getCourses(), getOnLesson()]);
+      final results = await Future.wait(
+          [getCourses(userId: userId), getOnLesson(userId: userId)]);
       courses = results[0] as Map<String, dynamic>?;
       onLessonCourses = results[1] as List<dynamic>?;
     } else {
-      courses = await getCourses();
+      courses = await getCourses(userId: userId);
     }
     if (courses == null || onLessonCourses == null) return null;
     if (courses['data'].isEmpty) return null;

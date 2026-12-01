@@ -107,6 +107,16 @@ class CookieManager {
     for (int i = 0; i < accounts.length; i++) {
       final refreshedUser = results[i];
       if (refreshedUser != null) {
+        // 自愈：如果该账号的 Cookie 实际返回的是另一个账号的身份，说明会话被
+        // 串过（历史版本的 saveTempCookies 整体覆盖所致），直接清掉重建。
+        if (refreshedUser.uid != accounts[i].uid) {
+          logger.w(
+              '账号 ${accounts[i].uid} 的会话属于 ${refreshedUser.uid}，已清除其 Cookie');
+          await clearCookiesForUser(accounts[i].uid);
+          accounts[i].setStatus(false);
+          failCount++;
+          continue;
+        }
         await AccountManager.addAccount(refreshedUser);
         successCount++;
       } else {
@@ -158,13 +168,40 @@ class CookieManager {
     await StorageManager.prefs.remove('cookies_$userId');
   }
 
-  static Future<void> saveTempCookies(String userId) async {
+  /// 清空临时 Cookie（每次登录开始前调用，避免上一个账号的残留串到新账号）
+  static Future<void> clearTempCookies() => _tempCookieJar.deleteAll();
+
+  /// 把临时 Cookie 认领给某个账号。
+  ///
+  /// [replace] 为 true 才整体替换（仅登录流程使用）；默认**合并**进该账号已有的
+  /// Cookie，避免启动刷新等场景把账号 A 的会话覆盖成别的账号。
+  static Future<void> saveTempCookies(String userId,
+      {bool replace = false}) async {
     final tempCookies = await _tempCookieJar.loadForRequest(domainUri);
-    if (tempCookies.isEmpty) return;
-    final newJar = CookieJar();
-    await newJar.saveFromResponse(domainUri, tempCookies);
-    _userCookieJars[userId] = newJar;
-    await saveCookiesToStorage(userId, newJar);
+    if (tempCookies.isEmpty) {
+      logger.w('登录/刷新未产生新 Cookie（uid=$userId replace=$replace），沿用已有会话');
+      return;
+    }
+    // 只有临时 Cookie 里真的带了 sessionid，才允许整体替换；否则一律合并，
+    // 免得一次只带 csrftoken 的响应把账号的登录态冲掉。
+    final bool hasSession =
+        tempCookies.any((c) => c.name == 'sessionid' && c.value.isNotEmpty);
+    final CookieJar jar = (replace && hasSession)
+        ? CookieJar()
+        : (_userCookieJars[userId] ?? CookieJar());
+    _userCookieJars[userId] = jar;
+    await jar.saveFromResponse(domainUri, tempCookies);
+    await saveCookiesToStorage(userId, jar);
     await _tempCookieJar.deleteAll();
+  }
+
+  /// 取该账号的 CookieJar，没有就从本地存储建一个（空存储也返回空 jar）。
+  static Future<CookieJar> ensureCookieJar(String userId) async {
+    final existing = _userCookieJars[userId];
+    if (existing != null) return existing;
+    final jar = CookieJar();
+    _userCookieJars[userId] = jar;
+    await _loadCookiesForUser(userId, jar);
+    return jar;
   }
 }

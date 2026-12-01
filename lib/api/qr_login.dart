@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 
 import 'api_service.dart';
 import '../models/user.dart';
+import '../session/cookie.dart';
 import '../utils/logger.dart';
 
 /// 扫码登录阶段。
@@ -303,6 +304,8 @@ class WebQrLogin {
   /// 启动登录：取一张二维码后立即开始长轮询，返回是否拿到二维码。
   Future<bool> start() async {
     _startTick();
+    // 清掉临时 Cookie：新一次扫码登录的会话只能来自本轮，不能继承上一个账号
+    await CookieManager.clearTempCookies();
     final bool ok = await _fetchQr();
     if (!ok || _disposed) return false;
     unawaited(_pollLoop());

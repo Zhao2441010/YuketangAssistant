@@ -6,6 +6,7 @@ import 'package:flutter_tencent_captcha/flutter_tencent_captcha.dart';
 import '../api/login.dart';
 import '../models/user.dart';
 import '../session/account.dart';
+import '../session/cookie.dart';
 import '../utils/encrypt.dart';
 
 /// 登录成功后的公共处理：拿用户信息、落盘 Cookie、提示。
@@ -21,7 +22,7 @@ Future<bool> handleLoginSuccess(BuildContext context, {User? loggedInUser}) asyn
       }
       return false;
     }
-    await AccountManager.addAccount(user);
+    await AccountManager.addAccount(user, fromLogin: true);
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('${user.name} 登录成功')),
@@ -114,6 +115,8 @@ class _LoginPageState extends State<LoginPage> {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _isLoading = true);
     try {
+      // 登录前清掉临时 Cookie：避免上一个账号残留的 Cookie 被这次登录认领
+      await CookieManager.clearTempCookies();
       Map<String, dynamic>? result;
       if (_currentLoginType == '2') {
         final verified = await RCLoginApi.verifyCaptcha(

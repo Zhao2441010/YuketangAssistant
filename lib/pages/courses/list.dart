@@ -34,6 +34,8 @@ class CoursesPageState extends State<CoursesPage> {
     _accountSub = AccountChangeNotifier().accountChanges.listen((_) {
       _lastOnLesson = [];
       _hasInitial = false;
+      // 切号先清空旧账号的列表，避免新账号加载完成前残留上一个账号的课程
+      if (mounted) setState(() => _courses = []);
       _loadCourses();
     });
   }
@@ -59,7 +61,8 @@ class CoursesPageState extends State<CoursesPage> {
     _refreshTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
       if (!mounted || !AccountManager.hasActiveSession()) return;
       try {
-        final onLesson = await RCCourseApi.getOnLesson();
+        final onLesson =
+            await RCCourseApi.getOnLesson(userId: AccountManager.currentSessionId);
         if (onLesson != null && mounted) {
           if (_lastOnLesson.toString() != onLesson.toString()) {
             _lastOnLesson = onLesson;
@@ -79,7 +82,9 @@ class CoursesPageState extends State<CoursesPage> {
       return;
     }
     try {
-      final data = await RCCourseApi.getCoursesList(onLesson);
+      final data = await RCCourseApi.getCoursesList(
+          onLessonCourses: onLesson,
+          userId: AccountManager.currentSessionId);
       if (mounted) {
         setState(() {
           _courses = data ?? [];

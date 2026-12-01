@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import '../models/user.dart';
 import 'cookie.dart';
+import '../utils/logger.dart';
 import '../utils/storage.dart';
 
 class AccountChangeNotifier {
@@ -83,9 +84,21 @@ class AccountManager {
     }
   }
 
-  static Future<void> addAccount(User user) async {
+  /// 新增/更新账号。
+  ///
+  /// [fromLogin] 为 true 表示刚走完登录流程，临时 Cookie 就是该账号的完整会话，
+  /// 可以整体替换它的 Cookie；其它场景（启动刷新等）只合并，避免把别的账号的
+  /// 会话覆盖进来。
+  static Future<void> addAccount(User user, {bool fromLogin = false}) async {
     final index = _accounts.indexWhere((acc) => acc.uid == user.uid);
-    await CookieManager.saveTempCookies(user.uid);
+    await CookieManager.saveTempCookies(user.uid, replace: fromLogin);
+    // 便于以后从日志判断「某个账号当前带着谁的会话」
+    final jar = CookieManager.getCookieJarForUser(user.uid);
+    if (jar != null) {
+      final cookies = await jar.loadForRequest(CookieManager.domainUri);
+      logger.i(
+          '账号会话就绪 uid=${user.uid} fromLogin=$fromLogin cookies=[${cookies.map((c) => c.name).join(',')}]');
+    }
     if (index != -1) {
       _accounts[index] = user;
     } else {

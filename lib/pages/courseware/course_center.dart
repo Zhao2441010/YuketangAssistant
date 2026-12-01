@@ -3,9 +3,12 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'dart:async';
+
 import '../../api/content.dart';
 import '../../models/course.dart';
 import '../../models/courseware.dart';
+import '../../session/account.dart';
 import '../../utils/courseware_packager.dart';
 import '../../utils/logger.dart';
 import '../widget/quiz_section.dart';
@@ -39,10 +42,36 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
   /// 已记录过原始 JSON 的题目（避免每帧 build 重复打日志）。
   final Set<String> _loggedProblems = {};
 
+  /// 账号切换监听：切号后本页所有缓存（课程/课时/课件/题目）都属于上一个账号，
+  /// 必须整页退回课程列表重新拉取，否则会显示别的账号的课程。
+  StreamSubscription? _accountSub;
+
   @override
   void initState() {
     super.initState();
     _loadCourses();
+    _accountSub = AccountChangeNotifier().accountChanges.listen((_) {
+      if (!mounted) return;
+      setState(() {
+        _view = 'courses';
+        _courses = [];
+        _activities = [];
+        _presentations = [];
+        _selectedCourse = null;
+        _selectedLesson = null;
+        _presIndex = 0;
+        _slideIndex = 0;
+        _error = null;
+        _loggedProblems.clear();
+      });
+      _loadCourses();
+    });
+  }
+
+  @override
+  void dispose() {
+    _accountSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadCourses() async {
@@ -50,7 +79,8 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
       _loading = true;
       _error = null;
     });
-    final data = await RCContentApi.getLearningList();
+    final data = await RCContentApi.getLearningList(
+        userId: AccountManager.currentSessionId);
     if (!mounted) return;
     setState(() {
       _courses = data ?? [];
