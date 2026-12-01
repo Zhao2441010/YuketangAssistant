@@ -14,6 +14,26 @@ mixin _PptViewMixin on _PresentationPageStateBase {
     );
   }
 
+  /// PPT 下方的缩略图预览条：点缩略图跳页，翻页时自动滚到当前页。
+  Widget _buildSlideThumbnailStrip() {
+    if (_slides.isEmpty) return const SizedBox.shrink();
+    return SlideThumbnailStrip(
+      height: 76,
+      itemWidth: 64,
+      items: [
+        for (int i = 0; i < _slides.length; i++)
+          SlideThumbItem(
+            imageUrl:
+                (_slides[i]['thumbnail'] ?? _slides[i]['coverAlt'] ?? '')
+                    .toString(),
+            label: '${i + 1}',
+          ),
+      ],
+      currentIndex: _currentSlideIndex,
+      onTap: (index) => _toSlide(index + 1),
+    );
+  }
+
   /// 单张幻灯片图片 普通模式与全屏模式共用
   Widget _buildSlideImage(Map<String, dynamic> slide) {
     final cover = slide['coverAlt'] as String?;
@@ -105,6 +125,8 @@ mixin _PptViewMixin on _PresentationPageStateBase {
   }
 
   Widget _buildPageIndicator() {
+    final label = '${_currentSlideIndex + 1}/$_totalCount';
+    final bool onLiveDeck = _isViewingLiveDeck;
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: 12,
@@ -114,37 +136,48 @@ mixin _PptViewMixin on _PresentationPageStateBase {
         color: Theme.of(context).colorScheme.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(12),
       ),
-      child: _currentSlideIndex == _currentLessonSlideIndex
-          ? RichText(
-              text: TextSpan(
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                ),
-                children: [
-                  TextSpan(
-                    text: '当前 ',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                  TextSpan(
-                    text: '${_currentSlideIndex + 1}/$_totalCount',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            )
-          : Text(
-              '${_currentSlideIndex + 1}/$_totalCount',
+      child: !onLiveDeck
+          // 用户切到了别的课件：标明「这不是老师正在放的那份」，
+          // 页码也不再和老师的位置比较，避免误以为老师讲到这了。
+          ? Text(
+              '非放映 $label',
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
                 fontSize: 12,
                 fontWeight: FontWeight.bold,
               ),
-            ),
+            )
+          : _currentSlideIndex == _currentLessonSlideIndex
+              ? RichText(
+                  text: TextSpan(
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    children: [
+                      TextSpan(
+                        text: '当前 ',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                      TextSpan(
+                        text: label,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : Text(
+                  label,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
     );
   }
 
@@ -225,167 +258,44 @@ mixin _PptViewMixin on _PresentationPageStateBase {
     );
   }
 
-  Widget _buildProblemPanel() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        border: Border(
-          top: BorderSide(color: Theme.of(context).colorScheme.outlineVariant, width: 1),
-          bottom: BorderSide(color: Theme.of(context).colorScheme.outlineVariant, width: 1),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.max,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          GestureDetector(
-            onTap: () {
-              setState(() {
-                _isProblemExpanded = !_isProblemExpanded;
-              });
-            },
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.primary,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    _getProblemTypeLabel(_currentProblem!.problemType),
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onPrimary,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                if (_currentProblem!.problemType == 3 && _currentProblem!.pollingCount != null && _currentProblem!.pollingCount! > 1)
-                  Text(
-                    '（最多${_currentProblem!.pollingCount}项）',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                const SizedBox(width: 8),
-                if (_currentProblem!.score > 0)
-                  Text(
-                    '(${(_currentProblem!.score / 100).toStringAsFixed(0)}分)',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                const Spacer(),
-                if (_currentProblem != null && _unlockedProblemIds.contains(_currentProblem!.problemId) && _countdownSeconds != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.errorContainer,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.timer_outlined,
-                          size: 18,
-                          color: Theme.of(context).colorScheme.onErrorContainer,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          '${_countdownSeconds! ~/ 60}:${(_countdownSeconds! % 60).toString().padLeft(2, '0')}',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).colorScheme.onErrorContainer,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(width: 12),
-                Icon(
-                  _isProblemExpanded
-                      ? Icons.keyboard_arrow_up
-                      : Icons.keyboard_arrow_down,
-                  size: 20,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ],
-            ),
-          ),
-          if (_isProblemExpanded) ...[
-            const SizedBox(height: 12),
-            Text(
-              _currentProblem!.body,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const SizedBox(height: 16),
-            _buildAnswerOptions(),
-            if ((_currentProblem != null && _unlockedProblemIds.contains(_currentProblem!.problemId)) ||
-                (_timelineProblemId != null && _unlockedProblemIds.contains(_timelineProblemId!))) ...[
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  ElevatedButton(
-                    onPressed: () async {await _submitAnswer();},
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.primary,
-                      foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                    ),
-                    child: const Text(
-                      '提交',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                    ),
-                  )
-                ]
-              ),
-            ],
-          ],
-        ],
-      ),
-    );
-  }
-
-  Future<void> _submitAnswer() async {
-    // 优先使用 _currentProblem，如果为空则使用 _timelineProblemId
-    final problemId = _currentProblem?.problemId ?? _timelineProblemId;
-    if (problemId == null) return;
-
-    final problemType = _currentProblem?.problemType ?? 0;
-    final problemDt = _currentProblem?.dt;
-
-    // 检查是否有答案或图片
-    if (_answer == null && _textAnswer == null && _uploadedImageUrls.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('请先选择或填写答案')),
-        );
-      }
-      return;
-    }
-
-    // 判断是否超时（倒计时结束）
+  /// 提交某道已发送题目的作答（草稿由「课堂答题」卡片维护）。
+  Future<bool> _submitProblem(Problem problem, ProblemDraft draft) async {
+    if (problem.problemId.isEmpty) return false;
     final isTimeout = _countdownSeconds != null && _countdownSeconds! <= 0;
-
-    // 为所有用户提交答案（带已上传的图片 URL）
-    await _submitForAllAccounts(problemId, problemType, _uploadedImageUrls, isTimeout, problemDt);
+    final bool success = problem.problemType == 5
+        ? await _submitForAllAccounts(
+            problem.problemId,
+            5,
+            draft.imageUrls,
+            isTimeout,
+            problem.dt,
+            content: draft.text,
+          )
+        : await _submitForAllAccounts(
+            problem.problemId,
+            problem.problemType,
+            null,
+            isTimeout,
+            problem.dt,
+            options: draft.answers,
+          );
+    if (success) {
+      draft.submitted = true;
+      ProblemDraftStore.save(widget.lessonId, problem.problemId, draft);
+      if (mounted) setState(() {});
+    }
+    return success;
   }
 
-  Future<void> _submitForAllAccounts(String problemId, int problemType, List<String>? imageUrls, bool isTimeout, int? problemDt) async {
+  Future<bool> _submitForAllAccounts(
+    String problemId,
+    int problemType,
+    List<String>? imageUrls,
+    bool isTimeout,
+    int? problemDt, {
+    List<String>? options,
+    String? content,
+  }) async {
     final allAccounts = AccountManager.allAccounts;
 
     if (allAccounts.isEmpty) {
@@ -394,7 +304,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
           const SnackBar(content: Text('没有可用的账号')),
         );
       }
-      return;
+      return false;
     }
 
     int successCount = 0;
@@ -409,9 +319,9 @@ mixin _PptViewMixin on _PresentationPageStateBase {
           problemType,
           retry: isTimeout,
           time: isTimeout ? problemDt : null,
-          options: _answer,
-          content: _textAnswer,
-          imageUrls: imageUrls
+          options: options,
+          content: content,
+          imageUrls: imageUrls,
         );
       },
     );
@@ -428,13 +338,7 @@ mixin _PptViewMixin on _PresentationPageStateBase {
     }
 
     _showSubmitResult(successCount, allAccounts.length, failedAccounts);
-
-    // 提交成功后禁用按钮并清空图片
-    setState(() {
-      _countdownSeconds = 0;
-      _selectedImages.clear();
-      _uploadedImageUrls.clear();
-    });
+    return successCount > 0;
   }
 
   void _showSubmitResult(int successCount, int totalCount, List<String> failedAccounts) {
@@ -463,248 +367,6 @@ mixin _PptViewMixin on _PresentationPageStateBase {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildAnswerOptions() {
-    if (_currentProblem == null) return const SizedBox.shrink();
-
-    switch (_currentProblem!.problemType) {
-      case 1: // 单选题 // 判断题在PPT是单选题
-      case 3: // 投票题
-        return _buildChoiceOptions();
-      case 2: // 多选题
-        return _buildMultipleChoiceOptions();
-      case 4: // 填空题
-        return _buildFillBlankInputs();
-      case 5: // 主观题
-        return _buildShortAnswerInputs();
-      default:
-        return const SizedBox.shrink();
-    }
-  }
-
-  Future<void> _pickImages() async {
-    try {
-      final ImagePicker picker = ImagePicker();
-
-      final remainingCount = _PresentationPageStateBase._maxImageCount - _selectedImages.length;
-
-      final List<XFile> images = await picker.pickMultiImage(
-          limit: remainingCount,
-          imageQuality: 80
-      );
-
-      if (images.isNotEmpty) {
-        // 并行上传所有图片
-        final uploadFutures = images.map((image) async {
-          try {
-            final file = File(image.path);
-            final imageUrl = await RCImageApi.uploadImage(file);
-            return {'image': image, 'url': imageUrl};
-          } catch (e) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('图片上传失败：${image.path}')),
-              );
-            }
-            return null;
-          }
-        }).toList();
-
-        // 等待所有上传完成
-        final results = await Future.wait(uploadFutures);
-
-        // 更新状态
-        if (mounted) {
-          setState(() {
-            for (final result in results) {
-              if (result != null && result['url'] != null) {
-                _selectedImages.add(result['image'] as XFile);
-                _uploadedImageUrls.add(result['url'] as String);
-              }
-            }
-          });
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('选择图片失败：$e')),
-        );
-      }
-    }
-  }
-
-  void _removeImage(int index) {
-    setState(() {
-      _selectedImages.removeAt(index);
-      _uploadedImageUrls.removeAt(index);
-    });
-  }
-
-  Widget _buildShortAnswerInputs() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: TextField(
-                decoration: const InputDecoration(
-                  hintText: '请输入答案',
-                  border: OutlineInputBorder(),
-                ),
-                maxLines: 3,
-                onChanged: (value) {
-                  _textAnswer = value;
-                },
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton(
-              icon: const Icon(Icons.add_photo_alternate_outlined, size: 32),
-              onPressed: _pickImages,
-              tooltip: '添加图片（最多 9 张）'
-            ),
-          ],
-        ),
-        if (_selectedImages.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 80,
-            child: ListView.builder(
-              scrollDirection: Axis.horizontal,
-              itemCount: _selectedImages.length,
-              itemBuilder: (context, index) {
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ImageThumbnail(
-                    file: File(_selectedImages[index].path),
-                    onDelete: () => _removeImage(index),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildFillBlankInputs() {
-    if (_currentProblem == null) return const SizedBox.shrink();
-
-    final blanks = _currentProblem!.blanks;
-
-    if (blanks.isEmpty) {
-      return TextField(
-        decoration: const InputDecoration(
-          hintText: '请输入答案',
-          border: OutlineInputBorder(),
-        ),
-        onChanged: (value) {
-          _answer = [value];
-        },
-      );
-    }
-
-    // 多个填空，显示多个输入框
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: List.generate(blanks.length, (index) {
-        final blank = blanks[index];
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: TextField(
-            decoration: InputDecoration(
-              labelText: '填空${blank.num}',
-              hintText: '请输入第${blank.num}个空的答案',
-              border: const OutlineInputBorder(),
-            ),
-            onChanged: (value) {
-              // 存储所有答案
-              final answers = List<String>.from(_answer ?? []);
-              while (answers.length <= index) {
-                answers.add('');
-              }
-              answers[index] = value;
-              _answer = answers;
-            },
-          ),
-        );
-      }),
-    );
-  }
-
-  Widget _buildChoiceOptions() {
-    if (_currentProblem == null) return const SizedBox.shrink();
-
-    final options = _currentProblem!.options;
-    if (options == null || options.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    return RadioGroup<String>(
-      groupValue: _answer?.firstOrNull,
-      onChanged: (value) {
-        setState(() {
-          _answer = value != null ? [value] : null;
-        });
-      },
-      child: Column(
-        children: options.map((option) {
-          return Material(
-            type: MaterialType.transparency,
-            child: RadioListTile<String>(
-              value: option.key,
-              title: Text('${option.key}. ${option.value}'),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-              activeColor: Theme.of(context).colorScheme.primary,
-              controlAffinity: ListTileControlAffinity.trailing,
-              toggleable: true,
-            ),
-          );
-        }).toList(),
-      ),
-    );
-  }
-
-  Widget _buildMultipleChoiceOptions() {
-    if (_currentProblem == null) return const SizedBox.shrink();
-
-    final options = _currentProblem!.options;
-    if (options == null || options.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    return Column(
-      children: options.map((option) {
-        final key = option.key;
-        final isSelected = (_answer ?? []).contains(key);
-        return Material(
-          type: MaterialType.transparency,
-          child: CheckboxListTile(
-            value: isSelected,
-            title: Text('$key. ${option.value}'),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-            activeColor: Theme.of(context).colorScheme.primary,
-            controlAffinity: ListTileControlAffinity.trailing,
-            onChanged: (value) {
-              setState(() {
-                final selectedKeys = _answer?.toSet() ?? <String>{};
-                if (value == true) {
-                  selectedKeys.add(key);
-                } else {
-                  selectedKeys.remove(key);
-                }
-                _answer = selectedKeys.toList();
-              });
-            },
-          ),
-        );
-      }).toList(),
     );
   }
 

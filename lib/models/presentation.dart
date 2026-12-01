@@ -201,6 +201,9 @@ class Problem {
   final int? dt;
   final List<ProblemBlank> blanks;
 
+  /// 服务端下发的原始 JSON，保留原样用于排查与测验区展示。
+  final Map<String, dynamic> raw;
+
   Problem({
     required this.problemId,
     required this.problemType,
@@ -213,21 +216,36 @@ class Problem {
     this.pollingCount,
     this.dt,
     this.blanks = const [],
+    this.raw = const {},
   });
 
+  /// 实时课堂与历史课件的题目结构不一样：
+  /// - 实时课堂：正文在 `problem.content`（body/options/answer/score），顶层只有 problemId/sendTime/timeLimit；
+  /// - 历史课件：正文直接平铺在顶层。
+  /// 这里统一把 `content` 拍平上来，两种结构都能取到字段；`raw` 保留原文供日志比对。
   factory Problem.fromJson(Map<String, dynamic> json) {
+    final content = json['content'];
+    final merged = <String, dynamic>{
+      ...json,
+      if (content is Map) ...Map<String, dynamic>.from(content),
+    };
     return Problem(
-      problemId: json['problemId'] ?? '',
-      problemType: json['problemType'] ?? 0,
-      body: json['body'] ?? '',
-      score: json['score'] ?? 0,
-      remark: json['remark'] ?? '',
-      answers: json['answers'] ?? [],
-      hasRemark: json['hasRemark'] ?? false,
-      options: (json['options'] as List?)?.map((o) => ProblemOption.fromJson(o)).toList(),
-      pollingCount: json['pollingCount'],
-      dt: json['dt'],
-      blanks: (json['blanks'] as List?)?.map((b) => ProblemBlank.fromJson(b)).toList() ?? []
+      problemId: (merged['problemId'] ?? merged['id'] ?? '').toString(),
+      problemType: _parseType(merged['problemType']),
+      body: (merged['body'] ?? merged['title'] ?? '').toString(),
+      score: _parseInt(merged['score']) ?? 0,
+      remark: (merged['remark'] ?? '').toString(),
+      answers: _parseAnswers(merged),
+      hasRemark: merged['hasRemark'] == true,
+      options: _parseOptions(merged['options']),
+      pollingCount: _parseInt(merged['pollingCount']),
+      dt: _parseInt(merged['dt']),
+      blanks: (merged['blanks'] as List?)
+              ?.whereType<Map>()
+              .map((b) => ProblemBlank.fromJson(Map<String, dynamic>.from(b)))
+              .toList() ??
+          [],
+      raw: json,
     );
   }
 
@@ -244,7 +262,72 @@ class Problem {
       pollingCount: pollingCount,
       dt: dt ?? this.dt,
       blanks: blanks,
+      raw: raw,
     );
+  }
+
+  static int? _parseInt(dynamic value) {
+    if (value == null) return null;
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse(value.toString());
+  }
+
+  static int _parseType(dynamic value) {
+    final parsed = _parseInt(value);
+    if (parsed != null && parsed > 0 && parsed <= ProblemType.values.length) {
+      return parsed;
+    }
+    final text = value?.toString() ?? '';
+    if (text.contains('单选')) return 1;
+    if (text.contains('多选')) return 2;
+    if (text.contains('投票')) return 3;
+    if (text.contains('填空')) return 4;
+    if (text.contains('主观') || text.contains('简答')) return 5;
+    if (text.contains('判断')) return 6;
+    return 0;
+  }
+
+  /// 答案可能出现在 `answers`（数组）、`answer`（单数，字符串或数组）。
+  /// "A,B" 这类合并值会拆开；判断题的 true/false 原样保留，由展示层再匹配。
+  static List<dynamic> _parseAnswers(Map<String, dynamic> merged) {
+    final answers = merged['answers'];
+    if (answers is List && answers.isNotEmpty) return answers;
+    final single = merged['answer'];
+    if (single is List) return single;
+    if (single == null) return const [];
+    final text = single.toString().trim();
+    if (text.isEmpty) return const [];
+    final parts = text
+        .split(RegExp(r'[,，、;；\s]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    return parts.isEmpty ? const [] : parts;
+  }
+
+  static List<ProblemOption>? _parseOptions(dynamic value) {
+    if (value is! List || value.isEmpty) return null;
+    final options = <ProblemOption>[];
+    for (int i = 0; i < value.length; i++) {
+      final item = value[i];
+      if (item is Map) {
+        options.add(ProblemOption.fromJson(Map<String, dynamic>.from(item)));
+      } else {
+        options.add(ProblemOption(key: String.fromCharCode(65 + i), value: item.toString()));
+      }
+    }
+    return options;
+  }
+
+  /// 参考答案的可读文本（选择题取 answers，填空题取各空答案）。
+  String get answerText {
+    if (answers.isNotEmpty) return answers.map((e) => e.toString()).join(' / ');
+    final blankAnswers = blanks
+        .where((b) => b.answers.isNotEmpty)
+        .map((b) => b.answers.join('/'))
+        .toList();
+    return blankAnswers.join('；');
   }
 }
 

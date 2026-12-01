@@ -84,5 +84,5 @@ class RCLoginApi extends Api {
     return null;
   }
 
-  // 扫码登录已改用网页端 WebSocket 协议，见 api/qr_login.dart。
+  // 扫码登录见 api/qr_login.dart：course_helper 的 pre-info + /api/v3/user/login 长轮询。
 }

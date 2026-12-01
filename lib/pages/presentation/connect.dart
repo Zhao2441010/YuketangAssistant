@@ -146,9 +146,13 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           final targetSlideIndex = latestSlideIndex ?? slideIndex;
 
           if (targetPresId != null) {
+            setState(() {
+              _livePresId = targetPresId.toString();
+              _deckNoticePresId = null;
+            });
             await _loadPresentation(targetPresId);
             if (targetSlideIndex != null && targetSlideIndex > 0) {
-              _toSlide(targetSlideIndex, animate: false);
+              _toSlide(targetSlideIndex, animate: false, followLesson: true);
             }
           }
 
@@ -159,26 +163,36 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           setState(() {
             _isInitialized = true;
           });
+          // 进课堂时可能已有「发过但还没看」的题（属于别的课件），补拉一下正文。
+          unawaited(_ensureSentProblemsLoaded());
+          // 测验区要列出「整节课所有课件」的题目：按 timeline 补拉还没缓存的课件。
+          unawaited(_ensureAllDecksLoaded());
           break;
 
         case 'unlockproblem':
           final problemData = data['problem'];
           if (problemData != null) {
             // WebSocket 消息中使用 'prob' 或 'sid' 作为题目ID
-            final problemId = problemData['prob'];
+            final problemId = problemData['prob']?.toString();
             final limit = problemData['limit'];
             final dt = problemData['dt'];
             if (limit != null && limit > 0) {
               setState(() {
                 _countdownSeconds = limit;
-                if (problemId != null && !_unlockedProblemIds.contains(problemId)) {
-                  _unlockedProblemIds.add(problemId);
+                if (problemId != null) {
+                  if (!_unlockedProblemIds.contains(problemId)) {
+                    _unlockedProblemIds.add(problemId);
+                  }
+                  // 新题发下来，答题区自动切到这道题。
+                  _activeProblemId = problemId;
+                  _liveProblemId = problemId;
                 }
                 if (_currentProblem != null && dt != null) {
                   _currentProblem = _currentProblem!.copyWith(dt: dt);
                 }
               });
               _startCountdown(limit);
+              if (problemId != null) unawaited(_ensureSentProblemsLoaded());
             }
           }
           break;
@@ -189,17 +203,34 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           final timeline = data['timeline'] as List?;
           // final shownow = data['shownow'] ?? false;
 
-          if (presentationId != null && presentationId != _currentPresentationId) {
-            await _loadPresentation(presentationId);
+          _registerDeck(presentationId, data['title']?.toString());
+
+          if (presentationId != null) {
+            final String presId = presentationId.toString();
+            final bool following = _isViewingLiveDeck;
+            setState(() {
+              _livePresId = presId;
+              // 只有「跟随老师」时才自动切过去；用户正看别的课件就只挂提示条。
+              if (following) {
+                _deckNoticePresId = null;
+              } else if (presId != _currentPresentationId) {
+                _deckNoticePresId = presId;
+              }
+            });
+            if (following && presId != _currentPresentationId) {
+              await _loadPresentation(presId);
+            }
           }
 
           if (slideIndex != null) {
-            _toSlide(slideIndex);
+            _onLiveSlide(slideIndex);
           }
 
           if (timeline != null) {
             _addTimelineEvents(timeline);
           }
+          // 老师切了课件：把新出现的课件补进测验区缓存。
+          unawaited(_ensureAllDecksLoaded());
           break;
 
         case 'slide':
@@ -207,7 +238,7 @@ mixin _ConnectMixin on _PresentationPageStateBase {
           final slideIndex = op == 'slide' ?
           data['slideindex'] : data['slide']?['si'];
           if (slideIndex != null) {
-            _toSlide(slideIndex);
+            _onLiveSlide(slideIndex);
           }
           break;
 

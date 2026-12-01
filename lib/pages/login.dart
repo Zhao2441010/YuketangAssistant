@@ -4,11 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_tencent_captcha/flutter_tencent_captcha.dart';
 
 import '../api/login.dart';
-import '../api/qr_login.dart';
 import '../models/user.dart';
 import '../session/account.dart';
 import '../utils/encrypt.dart';
 
+/// 登录成功后的公共处理：拿用户信息、落盘 Cookie、提示。
+/// 扫码登录（QRLoginPage）也会调用它，传入已换好 sessionid 的 [loggedInUser]。
 Future<bool> handleLoginSuccess(BuildContext context, {User? loggedInUser}) async {
   try {
     final user = loggedInUser ?? await RCLoginApi(User.empty).getUserInfo();
@@ -37,73 +38,10 @@ Future<bool> handleLoginSuccess(BuildContext context, {User? loggedInUser}) asyn
   }
 }
 
-/// 微信扫码登录状态：网页端 WebSocket 协议（与 tools/YuketangAssistant 一致）
-class QRCodeLoginState {
-  WebQrLogin? _login;
-  String? qrToken;
-  String? qrImageUrl;
-  bool isLoading = true;
-  bool isLoginActive = true;
-  bool hasError = false;
-  String statusText = '正在获取二维码…';
-  VoidCallback? onRefresh;
-
-  Future<bool> initialize() async {
-    _login = WebQrLogin();
-    final ok = await _login!.start(
-      onQrReady: (session) {
-        if (!isLoginActive) return;
-        qrImageUrl = session.qrUrl;
-        qrToken = session.loginId;
-        isLoading = false;
-        hasError = false;
-        statusText = '请用微信扫码并在手机上确认（${session.expireSeconds} 秒内有效）';
-        onRefresh?.call();
-      },
-      onStatus: (text) {
-        if (!isLoginActive) return;
-        statusText = text;
-        isLoading = false;
-        hasError = true;
-        onRefresh?.call();
-      },
-    );
-    if (!ok) {
-      isLoading = false;
-      hasError = true;
-      onRefresh?.call();
-    }
-    return ok;
-  }
-
-  /// 重新获取二维码（旧连接会被关闭）
-  Future<bool> refresh() async {
-    _login?.dispose();
-    qrImageUrl = null;
-    qrToken = null;
-    isLoading = true;
-    hasError = false;
-    statusText = '正在获取二维码…';
-    onRefresh?.call();
-    return initialize();
-  }
-
-  /// 等待扫码确认；成功后返回已换好 sessionid 的用户
-  Future<User?> startPolling() async {
-    final login = _login;
-    if (login == null) return null;
-    final user = await login.waitForLogin();
-    return (user != null && isLoginActive) ? user : null;
-  }
-
-  void dispose() {
-    isLoginActive = false;
-    _login?.dispose();
-  }
-}
-
+/// 账号密码 / 短信验证码登录页（扫码登录已分离到独立的 QRLoginPage）。
 class LoginPage extends StatefulWidget {
   final String initialLoginType;
+
   const LoginPage({super.key, this.initialLoginType = 'password'});
 
   @override
@@ -118,7 +56,7 @@ class _LoginPageState extends State<LoginPage> {
   final _captchaFocusNode = FocusNode();
   bool _isLoading = false;
   bool _showPassword = false;
-  String _currentLoginType = '1'; // 1 密码 2 验证码 3 二维码
+  late String _currentLoginType; // 1 密码 2 验证码
   Timer? _countdownTimer;
   int _countdownSeconds = 0;
   String? _ticket;
@@ -128,12 +66,7 @@ class _LoginPageState extends State<LoginPage> {
   void initState() {
     super.initState();
     TencentCaptcha.init(Constant.tCaptchaAppId);
-    if (widget.initialLoginType == 'captcha') {
-      _currentLoginType = '2';
-    } else if (widget.initialLoginType == 'qrcode') {
-      _currentLoginType = '3';
-      _showQRCodeLogin();
-    }
+    _currentLoginType = widget.initialLoginType == 'captcha' ? '2' : '1';
   }
 
   @override
@@ -175,82 +108,6 @@ class _LoginPageState extends State<LoginPage> {
       completer.complete(false);
     }
     return completer.future;
-  }
-
-  Future<void> _showQRCodeLogin() async {
-    final qrState = QRCodeLoginState();
-    StateSetter? dialogSetState;
-    qrState.onRefresh = () => dialogSetState?.call(() {});
-
-    if (!await qrState.initialize()) {
-      qrState.dispose();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('获取二维码失败，请检查网络')),
-        );
-      }
-      return;
-    }
-
-    // 等待扫码确认（凭据交换与 Cookie 落盘在 WebQrLogin 内完成）
-    qrState.startPolling().then((user) async {
-      if (user == null || !mounted) return;
-      final ok = await handleLoginSuccess(context, loggedInUser: user);
-      if (ok && mounted && Navigator.of(context).canPop()) {
-        Navigator.pop(context, true);
-      }
-    });
-
-    if (!mounted) {
-      qrState.dispose();
-      return;
-    }
-    await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => StatefulBuilder(builder: (context, setState) {
-        dialogSetState = setState;
-        return AlertDialog(
-          title: const Text('微信扫码登录'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            SizedBox(
-              width: 220,
-              height: 220,
-              child: qrState.qrImageUrl != null
-                  ? Image.network(
-                      qrState.qrImageUrl!,
-                      fit: BoxFit.contain,
-                      headers: const {
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                            'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
-                      },
-                    )
-                  : qrState.isLoading
-                      ? const Center(child: CircularProgressIndicator())
-                      : const Icon(Icons.error_outline, size: 48),
-            ),
-            const SizedBox(height: 12),
-            Text(qrState.statusText, textAlign: TextAlign.center),
-            if (qrState.hasError)
-              TextButton.icon(
-                onPressed: () => qrState.refresh(),
-                icon: const Icon(Icons.refresh),
-                label: const Text('重新获取二维码'),
-              ),
-          ]),
-          actions: [
-            TextButton(
-              onPressed: () {
-                qrState.dispose();
-                Navigator.pop(context);
-              },
-              child: const Text('取消'),
-            )
-          ],
-        );
-      }),
-    );
-    qrState.dispose();
   }
 
   Future<void> _login() async {
@@ -328,11 +185,7 @@ class _LoginPageState extends State<LoginPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(_currentLoginType == '1'
-            ? '密码登录'
-            : _currentLoginType == '2'
-                ? '验证码登录'
-                : '二维码登录'),
+        title: Text(_currentLoginType == '1' ? '密码登录' : '验证码登录'),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
@@ -388,12 +241,8 @@ class _LoginPageState extends State<LoginPage> {
               width: double.infinity,
               height: 50,
               child: ElevatedButton(
-                onPressed: _isLoading
-                    ? null
-                    : _currentLoginType == '3'
-                        ? _showQRCodeLogin
-                        : _login,
-                child: Text(_currentLoginType == '3' ? '二维码登录' : '登录'),
+                onPressed: _isLoading ? null : _login,
+                child: const Text('登录'),
               ),
             ),
           ]),

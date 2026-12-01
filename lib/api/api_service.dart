@@ -70,6 +70,13 @@ class DioLoggerInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
+    // 主动取消（扫码长轮询回前台重发、页面关闭）不是错误，打 error 只会污染现场日志。
+    if (err.type == DioExceptionType.cancel) {
+      logger.d('请求已取消 ${err.requestOptions.method} '
+          '${_redactUri(err.requestOptions.uri)}');
+      handler.next(err);
+      return;
+    }
     logger.e('✗ ${err.response?.statusCode ?? '-'} ${err.requestOptions.method} '
         '${_redactUri(err.requestOptions.uri)}', error: err);
     final data = err.response?.data;
@@ -180,6 +187,7 @@ class ApiService {
     int? receiveTimeoutSeconds,
     bool allowRedirects = true,
     String? userId,
+    CancelToken? cancelToken,
   }) async {
     try {
       final options = Options(
@@ -195,6 +203,7 @@ class ApiService {
         queryParameters: params,
         data: body,
         options: options,
+        cancelToken: cancelToken,
       );
 
       if (allowRedirects) {
@@ -208,7 +217,11 @@ class ApiService {
             final baseUri = '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
             locationUrl = baseUri + locationUrl;
           }
-          response = await _dio.get(locationUrl, options: options);
+          response = await _dio.get(
+            locationUrl,
+            options: options,
+            cancelToken: cancelToken,
+          );
           redirectCount++;
         }
       }
@@ -218,6 +231,11 @@ class ApiService {
       }
       return response;
     } catch (e, stackTrace) {
+      // 主动取消（如回到前台重发长轮询）不算错误，不打 error 日志。
+      if (e is DioException && e.type == DioExceptionType.cancel) {
+        logger.d('HTTP 请求已取消 [$url]');
+        return null;
+      }
       logger.e('HTTP Exception [$url]: $e\n$stackTrace');
     }
     return null;

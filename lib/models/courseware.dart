@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 /// 历史课件领域模型（与参考项目 CourseCenter.tsx 的前端格式对齐）
 
 class CoursewareActivity {
@@ -67,7 +69,13 @@ class CoursewareSlide {
     return CoursewareSlide(
       page: CoursewareActivity._asInt(json['page'] ?? json['index']) ?? 1,
       imageUrl: (json['coverAlt'] ?? json['cover'] ?? '').toString(),
-      problem: json['problem'] == null ? null : json['problem'].toString(),
+      // problem 是 Map，必须 jsonEncode 成合法 JSON；toString() 会产生
+      // Dart 风格 {key: value} 导致下游 jsonDecode 失败、题目显示为原始串。
+      problem: json['problem'] == null
+          ? null
+          : (json['problem'] is String
+              ? json['problem'] as String
+              : jsonEncode(json['problem'])),
     );
   }
 }

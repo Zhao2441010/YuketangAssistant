@@ -145,7 +145,7 @@ class CoursesPageState extends State<CoursesPage> {
         child: ListView(
           padding: const EdgeInsets.all(12),
           children: [
-            // ========== 顶部：所有课程入口 + 课间测验入口 ==========
+            // ========== 顶部：所有课程入口（课件测验区已解耦到各课件内）==========
             Card(
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(20)),
@@ -163,30 +163,6 @@ class CoursesPageState extends State<CoursesPage> {
                 title: const Text('所有课程',
                     style: TextStyle(fontWeight: FontWeight.w600)),
                 subtitle: const Text('课程列表 → 具体课程 → 历史课件'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const CourseCenterPage()),
-                ),
-              ),
-            ),
-            Card(
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20)),
-              child: ListTile(
-                contentPadding: const EdgeInsets.all(16),
-                leading: Container(
-                  width: 46,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: Colors.amber.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: const Icon(Icons.quiz, color: Colors.amber),
-                ),
-                title: const Text('课间 · 测验区',
-                    style: TextStyle(fontWeight: FontWeight.w600)),
-                subtitle: const Text('课件内嵌题目置顶，跳页查看参考答案'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.push(
                   context,

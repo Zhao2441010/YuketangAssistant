@@ -2,6 +2,8 @@
 
 从 `course_helper` 独立出来的 **只服务长江雨课堂**（`changjiang.yuketang.cn`）的 Flutter 客户端。学习通、荷塘/黄河/主站雨课堂相关代码与入口已移除；原有雨课堂功能全部保留，并按参考项目补上了历史课件与课间题目能力。
 
+> 当前版本：**1.1**（`pubspec.yaml` `1.1.0+2` / `versionName=1.1`）；APK 只出 `arm64-v8a`。
+
 ## 与原始项目的关系
 
 - 代码基线：`D:/workspace/tools/can/course_helper` v1.2.5。
@@ -24,13 +26,14 @@
 2. 课时列表：`/v2/api/web/logs/learn/{courseId}?actype=-1`，关键是取 `courseware_id`。
 3. 历史课件：`/api/v3/lesson-summary/student?lesson_id={coursewareId}` → `presentation?presentation_id=&lesson_id=` → `slides[].cover / problem`。没有 `courseware_id` 时用 `activityId` 兜底。
 
-课件页支持：多课件切换、PageView 翻页、缩略图条、点击题目跳页、一键下载全部页到相册。
+课件页支持：多课件切换、PageView 翻页、缩略图条、点击题目跳页、一键下载全部页到相册；课时列表页顶部有「下载课件并打包为zip」卡片，**一键把本课程全部课时课件打成 ZIP**（按课件图片 URL 的 md5 指纹去重重复课件、8 并发下载、失败重试 3 次，**每个课件先合成一册 PDF** 再连同清单压缩；产物在 `Android/data/<包名>/files/YuketangCourseware/`，可分享导出）。
 
 ### 课间 / 课件习题解耦
 - 课件内嵌题目（`slides[].problem`，正文在 `content` 里）统一抽到课件页**顶部测验区**，可折叠。
 - 题目显示正文、选项、参考答案并高亮正确选项；点击条目跳到对应课件页。
 - 实时随堂题仍在课堂页（`pages/presentation/`）内作答，与历史课件题目互不干扰。
 
+- 实时课堂页：测验区列出整节课所有课件里的题目，老师**已发送**的题进「课堂答题」区（有未答时整卡变红，全答完或老师还没发题时灰色）；老师换课件只挂提示条、不抢画面，PPT 上方可用 ChoiceChip 切换本节出现过的课件，PPT 下方缩略图条（图 + 页码）可点击跳页。
 ### 课堂能力（保留原项目）
 - 免扫码进课堂：`checkin` (`source=21` + `joinIfNotIn`) → `set-auth` / `lessonToken` → `wss://changjiang.yuketang.cn/wsapp/` hello。
 - 当前课堂整份 PPT（`presentation/fetch`）、位置签到自动提交、课堂答题与主观题图片上传、随机点名通知。

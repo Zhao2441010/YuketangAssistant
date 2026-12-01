@@ -9,6 +9,7 @@ import '../session/account.dart';
 import '../push/update.dart';
 import '../utils/logger.dart';
 import 'login.dart';
+import 'qr_login_page.dart';
 import 'widget/avatar.dart';
 
 class AccountsPage extends StatefulWidget {
@@ -66,7 +67,7 @@ class _AccountsPageState extends State<AccountsPage> {
   Future<void> _showQRCodeLogin() async {
     final result = await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const LoginPage(initialLoginType: 'qrcode')),
+      MaterialPageRoute(builder: (_) => const QRLoginPage()),
     );
     if (result == true) _load();
   }

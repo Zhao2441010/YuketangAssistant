@@ -24,7 +24,7 @@ kotlin {
 }
 
 android {
-    namespace = "com.anerycoft.coursehelper"
+    namespace = "com.anerycoft.yuketangassistant"
     // 插件子项目被根 build.gradle.kts 强制 compileSdk 37，保持一致
     compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
@@ -36,14 +36,22 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.anerycoft.coursehelper"
+        applicationId = "com.anerycoft.yuketangassistant"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         // 应用版本号固定为 1.0（pubspec 的 1.0.0+1 仅为 Dart 三段式格式要求）
-        versionName = "1.0"
+        versionName = "1.1"
+
+        // 只保留 arm64-v8a 原生库：`--target-platform android-arm64` 只剔掉
+        // Flutter 引擎与 Dart 代码，插件 AAR 自带 .so（ML Kit libbarhopper_v3、
+        // libdartjni、CameraX 的 image_processing_util_jni 等）仍会带 v7a/x86_64
+        // 各一份白占 9MB+。放在 defaultConfig（而非 release）里才真正生效。
+        ndk {
+            abiFilters.addAll(listOf("arm64-v8a"))
+        }
     }
 
     signingConfigs {
@@ -55,6 +63,17 @@ android {
                 storeFile = file(keystoreProperties["storeFile"] as String)
                 storePassword = keystoreProperties["storePassword"] as String
             }
+        }
+    }
+
+    // 插件 AAR 里自带的 .so（ML Kit / CameraX / dartjni）不经过 ndk.abiFilters，
+    // 需要在打包阶段按 glob 显式排除 v7a / x86_64，否则它们会各留一份白占体积。
+    packaging {
+        jniLibs {
+            excludes += setOf(
+                "**/lib/armeabi-v7a/*.so",
+                "**/lib/x86_64/*.so",
+            )
         }
     }
 

@@ -1,13 +1,15 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../api/content.dart';
-import '../../api/api_service.dart';
 import '../../models/course.dart';
 import '../../models/courseware.dart';
+import '../../utils/courseware_packager.dart';
+import '../../utils/logger.dart';
+import '../widget/quiz_section.dart';
+import '../widget/courseware_viewer.dart';
 
 /// 课程中心：全部课程 → 历史课时 → 课件 PPT + 顶部测验区
 class CourseCenterPage extends StatefulWidget {
@@ -27,12 +29,15 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
   String? _error;
   int _presIndex = 0;
   int _slideIndex = 0;
-  bool _showProblems = true;
   bool _downloading = false;
-  int _downloaded = 0;
-  int _downloadTotal = 0;
-  final PageController _pageController = PageController();
-  final ScrollController _thumbController = ScrollController();
+  /// 课件打包（ZIP）是否进行中；同时用来互斥重复点击。
+  bool _packing = false;
+  bool _cancelPack = false;
+  /// 课件查看器的 key：测验区跳页 / 切换课件时通过它驱动真实 PageView。
+  final GlobalKey<CoursewareViewerState> _viewerKey = GlobalKey<CoursewareViewerState>();
+
+  /// 已记录过原始 JSON 的题目（避免每帧 build 重复打日志）。
+  final Set<String> _loggedProblems = {};
 
   @override
   void initState() {
@@ -54,16 +59,15 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
   }
 
   Future<void> _enterCourse(dynamic raw) async {
-    final courseId = (raw['course_id'] ?? raw['courseId'] ?? '').toString();
-    final name = (raw['name'] ?? raw['course_name'] ?? '课程').toString();
-    final teacher = (raw['teacher_name'] ?? raw['teacher'] ?? '').toString();
+    final c = RCContentApi.normalizeCourse(raw);
+    final courseId = c['course_id']!;
     setState(() {
       _selectedCourse = Course(
         courseId: courseId,
         classId: courseId,
-        name: name,
-        teacher: teacher,
-        image: (raw['image'] ?? raw['cover'] ?? '').toString(),
+        name: c['name']!,
+        teacher: c['teacher_name']!,
+        image: c['image']!,
         state: true,
       );
       _view = 'activities';
@@ -92,7 +96,6 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
       _error = null;
       _presIndex = 0;
       _slideIndex = 0;
-      _showProblems = true;
     });
     final rawPres = await RCContentApi.fetchPresentations(lessonId);
     if (rawPres == null || rawPres.isEmpty) {
@@ -118,20 +121,25 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
     });
   }
 
-  List<Map<String, dynamic>> get _quizItems {
-    final items = <Map<String, dynamic>>[];
+  List<QuizEntry> get _quizItems {
+    final items = <QuizEntry>[];
     for (int pi = 0; pi < _presentations.length; pi++) {
       final p = _presentations[pi];
       for (int si = 0; si < p.slides.length; si++) {
         final s = p.slides[si];
         if (s.problem != null) {
-          items.add({
-            'presIdx': pi,
-            'slideIdx': si,
-            'page': s.page,
-            'presTitle': p.title,
-            'problem': s.problem,
-          });
+          // 记录历史课件的题目原始 JSON，便于和实时课堂比对字段结构。
+          if (_loggedProblems.add('${p.title}#$si')) {
+            logger.i('题目原始数据[历史] pres=${p.title} slide=${s.page} '
+                'json=${s.problem}');
+          }
+          items.add(QuizEntry(
+            presIndex: pi,
+            slideIndex: si,
+            page: s.page,
+            presTitle: p.title,
+            problemRaw: s.problem,
+          ));
         }
       }
     }
@@ -143,10 +151,10 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
       _presIndex = presIdx;
       _slideIndex = slideIdx;
     });
-    if (_pageController.hasClients) {
-      _pageController.animateToPage(slideIdx,
-          duration: const Duration(milliseconds: 300), curve: Curves.easeInOut);
-    }
+    // 驱动 CoursewareViewer 内部的真实 PageView（旧的 _pageController 已无挂载）
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _viewerKey.currentState?.jumpTo(slideIdx);
+    });
   }
 
   Future<void> _downloadAll() async {
@@ -156,11 +164,7 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
         .where((u) => u.isNotEmpty)
         .toList();
     if (urls.isEmpty) return;
-    setState(() {
-      _downloading = true;
-      _downloaded = 0;
-      _downloadTotal = urls.length;
-    });
+    setState(() => _downloading = true);
     int success = 0;
     final title = _presentations[_presIndex].title.isNotEmpty
         ? _presentations[_presIndex].title
@@ -176,7 +180,6 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
         );
         success++;
       } catch (_) {}
-      if (mounted) setState(() => _downloaded = i + 1);
     }
     if (mounted) {
       setState(() => _downloading = false);
@@ -185,31 +188,182 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    if (_view == 'courses') return _buildCourses();
-    if (_view == 'activities') return _buildActivities();
-    return _buildSlides();
+  /// 打包该课程全部历史课件（逐课时拉取），写成 zip 到 app 目录。
+  Future<void> _packCourse() async {
+    final course = _selectedCourse;
+    if (_packing || course == null) return;
+    if (_activities.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('暂无课时可打包')));
+      return;
+    }
+    await _runPack(
+      title: '打包「${course.name}」全部课件',
+      job: (packager) => packager.packCourse(
+        courseName: course.name,
+        lessons: _activities,
+      ),
+    );
   }
 
-  Widget _header(String title, String subtitle, VoidCallback onBack) {
+  /// 统一跑打包任务：进度对话框 + 取消 + 结果展示。
+  Future<void> _runPack({
+    required String title,
+    required Future<PackResult> Function(CoursewarePackager) job,
+  }) async {
+    _cancelPack = false;
+    setState(() => _packing = true);
+
+    final progress = ValueNotifier<PackProgress>(
+        const PackProgress(stage: '准备中', done: 0, total: 0));
+    final packager = CoursewarePackager(
+      onProgress: (value) => progress.value = value,
+      isCancelled: () => _cancelPack,
+    );
+
+    final dialogFuture = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _PackProgressDialog(
+        title: title,
+        progress: progress,
+        onCancel: () => _cancelPack = true,
+      ),
+    );
+
+    PackResult? result;
+    String? error;
+    var cancelled = false;
+    try {
+      result = await job(packager);
+    } on PackCancelled {
+      cancelled = true;
+    } catch (e) {
+      error = '$e';
+    }
+
+    if (mounted) {
+      // 关掉进度框（改后缀避免和系统返回键的 pop 混淆）
+      Navigator.of(context, rootNavigator: true).pop();
+    }
+    await dialogFuture;
+    progress.dispose();
+    if (!mounted) return;
+    setState(() => _packing = false);
+
+    if (cancelled) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已取消打包')));
+      return;
+    }
+    if (result == null) {
+      logger.e('课件打包失败: $error');
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('打包失败：$error')));
+      return;
+    }
+    await _showPackDone(result);
+  }
+
+  /// 打包完成后的结果框：可以分享 zip，也可以只关闭。
+  Future<void> _showPackDone(PackResult result) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('打包完成'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('课时 ${result.lessons} · PDF ${result.decks} 册 · '
+                '共 ${result.images} 页'),
+            if (result.skipped > 0)
+              Text('跳过重复课件 ${result.skipped} 套',
+                  style: const TextStyle(fontSize: 12)),
+            if (result.failed > 0)
+              Text('${result.failed} 页下载失败（已跳过）',
+                  style: TextStyle(fontSize: 12, color: Colors.orange.shade700)),
+            const SizedBox(height: 10),
+            Text('${result.sizeText} · ${result.zipPath}',
+                style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+            const SizedBox(height: 6),
+            Text('分享可发送到微信 / 电脑，或另存到下载目录。',
+                style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'share'),
+            child: const Text('分享 ZIP'),
+          ),
+        ],
+      ),
+    );
+    if (action != 'share' || !mounted) return;
+    try {
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile(result.zipPath, mimeType: 'application/zip')],
+        subject: result.zipPath.split(RegExp(r'[\\/]')).last,
+      ));
+    } catch (e) {
+      logger.e('分享课件 ZIP 失败: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('分享失败：$e')));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      // 只有课程列表是这一层的根：更深层级按返回键逐级退回，不直接回主页。
+      canPop: _view == 'courses',
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _back();
+      },
+      child: _view == 'courses'
+          ? _buildCourses()
+          : _view == 'activities'
+              ? _buildActivities()
+              : _buildSlides(),
+    );
+  }
+
+  /// 返回上一级：课件 → 该课程的课时列表 → 课程列表（再退才回主页）。
+  void _back() {
+    if (_view == 'slides') {
+      setState(() {
+        _view = 'activities';
+        _presentations = [];
+        _presIndex = 0;
+        _slideIndex = 0;
+        _error = null;
+      });
+    } else if (_view == 'activities') {
+      setState(() {
+        _view = 'courses';
+        _activities = [];
+        _selectedCourse = null;
+        _selectedLesson = null;
+        _error = null;
+      });
+    }
+  }
+
+  Widget _header(String title, String subtitle) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(children: [
-          IconButton(onPressed: onBack, icon: const Icon(Icons.arrow_back)),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title,
-                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
-                Text(subtitle,
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-              ],
-            ),
-          ),
-        ]),
+        Text(title,
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+        Text(subtitle,
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
         const SizedBox(height: 8),
       ],
     );
@@ -227,10 +381,10 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
                 itemCount: _courses.length,
                 itemBuilder: (context, index) {
                   final raw = _courses[index];
-                  final name = (raw['name'] ?? raw['course_name'] ?? '课程').toString();
-                  final teacher =
-                      (raw['teacher_name'] ?? raw['teacher'] ?? '').toString();
-                  final status = raw['status']?.toString();
+                  final c = RCContentApi.normalizeCourse(raw);
+                  final name = c['name']!;
+                  final teacher = c['teacher_name']!;
+                  final status = c['status']!;
                   return Card(
                     margin: const EdgeInsets.only(bottom: 10),
                     shape: RoundedRectangleBorder(
@@ -278,15 +432,55 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
 
   Widget _buildActivities() {
     return Scaffold(
-      appBar: AppBar(title: Text(_selectedCourse?.name ?? '课程')),
+      appBar: AppBar(
+        title: Text(_selectedCourse?.name ?? '课程'),
+        leading: IconButton(
+          onPressed: _back,
+          icon: const Icon(Icons.arrow_back),
+          tooltip: '返回课程列表',
+        ),
+      ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
               padding: const EdgeInsets.all(12),
               children: [
-                _header('选择课时', '查看该课时的历史课件与题目',
-                    () => setState(() => _view = 'courses')),
+                _header('选择课时', '查看该课时的历史课件与题目'),
                 if (_error != null) Text(_error!, style: const TextStyle(color: Colors.red)),
+                // 打包入口放在列表最上方（唯一的打包入口，其它页面不再有按钮）。
+                Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                  child: ListTile(
+                    enabled: !_packing,
+                    leading: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: Colors.blue.shade50,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.folder_zip_outlined,
+                        color: _packing ? Colors.grey : Colors.blue,
+                      ),
+                    ),
+                    title: const Text('下载课件并打包为zip'),
+                    subtitle: Text(
+                      '把本课程全部课时的历史课件打包成一个压缩包',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    trailing: _packing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.chevron_right, color: Colors.grey),
+                    onTap: _packing ? null : _packCourse,
+                  ),
+                ),
                 if (_activities.isEmpty)
                   const Padding(
                     padding: EdgeInsets.all(32),
@@ -343,6 +537,11 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
     return Scaffold(
       appBar: AppBar(
         title: Text(_selectedLesson?.title ?? '历史课件'),
+        leading: IconButton(
+          onPressed: _back,
+          icon: const Icon(Icons.arrow_back),
+          tooltip: '返回课时列表',
+        ),
         actions: [
           IconButton(
             onPressed: _downloadAll,
@@ -363,51 +562,12 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
               ? const Center(child: Text('该课时暂无课件'))
               : Column(
                   children: [
-                    // 课件与测验解耦：教师题目置顶集中展示
-                    if (quizzes.isNotEmpty)
-                      Card(
-                        margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                        color: Colors.amber.shade50,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16)),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            InkWell(
-                              onTap: () =>
-                                  setState(() => _showProblems = !_showProblems),
-                              child: Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Row(children: [
-                                  const Icon(Icons.quiz, color: Colors.amber),
-                                  const SizedBox(width: 8),
-                                  Text('教师题目 · 测验区（${quizzes.length}）',
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.w600)),
-                                  const Spacer(),
-                                  Icon(_showProblems
-                                      ? Icons.expand_less
-                                      : Icons.expand_more),
-                                ]),
-                              ),
-                            ),
-                            if (_showProblems)
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                                child: Column(
-                                  children: quizzes.map((q) {
-                                    return _QuizItem(
-                                      data: q,
-                                      onTap: () => _jumpTo(
-                                          q['presIdx'] as int,
-                                          q['slideIdx'] as int),
-                                    );
-                                  }).toList(),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
+                    // 课件与测验解耦：教师题目置顶集中展示（共享组件）
+                    QuizSection(
+                      entries: quizzes,
+                      onJump: (entry) =>
+                          _jumpTo(entry.presIndex, entry.slideIndex),
+                    ),
                     // 课件切换栏
                     if (_presentations.length > 1)
                       SizedBox(
@@ -424,84 +584,33 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
                                   : _presentations[i].title),
                               selected: i == _presIndex,
                               onSelected: (_) {
-                                setState(() {
+                                  setState(() {
                                   _presIndex = i;
                                   _slideIndex = 0;
                                 });
-                                _pageController.jumpToPage(0);
+                                WidgetsBinding.instance.addPostFrameCallback((_) {
+                                  _viewerKey.currentState?.jumpTo(0);
+                                });
                               },
                             ),
                           ),
                         ),
                       ),
-                    // PPT 主图
+                    // 课件查看器：主图 + 缩略图预览（滑动同步/双击全屏/两指手势）
                     Expanded(
-                      child: PageView.builder(
-                        controller: _pageController,
-                        itemCount: pres.slides.length,
+                      child: CoursewareViewer(
+                        key: _viewerKey,
+                        slides: pres.slides
+                            .map((s) => ViewerSlide(
+                                  imageUrl: s.imageUrl,
+                                  label: '${s.page}',
+                                ))
+                            .toList(),
+                        initialIndex: _slideIndex,
                         onPageChanged: (i) {
-                          setState(() => _slideIndex = i);
-                          if (_thumbController.hasClients) {
-                            _thumbController.animateTo(
-                              (i * 76).toDouble(),
-                              duration: const Duration(milliseconds: 200),
-                              curve: Curves.easeOut,
-                            );
+                          if (_slideIndex != i) {
+                            setState(() => _slideIndex = i);
                           }
-                        },
-                        itemBuilder: (context, i) {
-                          final slide = pres.slides[i];
-                          return slide.imageUrl.isEmpty
-                              ? const Center(child: Text('暂无图片'))
-                              : InteractiveViewer(
-                                  minScale: 1,
-                                  maxScale: 4,
-                                  child: Image.network(slide.imageUrl,
-                                      fit: BoxFit.contain),
-                                );
-                        },
-                      ),
-                    ),
-                    // 页码 + 缩略图条
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Text(
-                        '${pres.slides.isEmpty ? 0 : pres.slides[_slideIndex].page} / '
-                        '${pres.slides.length}'
-                        '${_downloading ? '  已保存 $_downloaded/$_downloadTotal' : ''}',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    SizedBox(
-                      height: 76,
-                      child: ListView.builder(
-                        controller: _thumbController,
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        itemCount: pres.slides.length,
-                        itemBuilder: (context, i) {
-                          final slide = pres.slides[i];
-                          return GestureDetector(
-                            onTap: () => _jumpTo(_presIndex, i),
-                            child: Container(
-                              width: 68,
-                              margin: const EdgeInsets.only(right: 8),
-                              padding: const EdgeInsets.all(2),
-                              decoration: BoxDecoration(
-                                border: Border.all(
-                                  color: i == _slideIndex
-                                      ? Theme.of(context).colorScheme.primary
-                                      : Colors.transparent,
-                                  width: 2,
-                                ),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: slide.imageUrl.isEmpty
-                                  ? const Icon(Icons.image)
-                                  : Image.network(slide.imageUrl,
-                                      fit: BoxFit.cover),
-                            ),
-                          );
                         },
                       ),
                     ),
@@ -511,70 +620,66 @@ class _CourseCenterPageState extends State<CourseCenterPage> {
   }
 }
 
-/// 测验区条目：解析 problem 正文、选项与参考答案，并高亮正确选项
-class _QuizItem extends StatelessWidget {
-  final Map<String, dynamic> data;
-  final VoidCallback onTap;
-  const _QuizItem({required this.data, required this.onTap});
+/// 打包进度对话框：展示阶段、进度条与失败页数，可取消。
+class _PackProgressDialog extends StatelessWidget {
+  final String title;
+  final ValueNotifier<PackProgress> progress;
+  final VoidCallback onCancel;
+
+  const _PackProgressDialog({
+    required this.title,
+    required this.progress,
+    required this.onCancel,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final Map<String, dynamic>? problem = _parseProblem(data['problem'] as String?);
-    final body = problem?['body']?.toString() ?? '教师题目';
-    final options = problem?['options'];
-    final answer = problem?['answer'];
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        onTap: onTap,
-        title: Text(body, maxLines: 3, overflow: TextOverflow.ellipsis),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('课件 ${data['presTitle']} · 第 ${data['page']} 页',
-                style: const TextStyle(fontSize: 11)),
-            if (options is List)
-              ...options.take(6).map((o) {
-                final map = o is Map ? o : <String, dynamic>{};
-                final key = (map['key'] ?? '').toString();
-                final value = (map['value'] ?? o.toString()).toString();
-                final isCorrect = answer != null &&
-                    (answer.toString().contains(key) ||
-                        answer.toString().contains(value));
-                return Text(
-                  '$key. $value${isCorrect ? '  ✓ 参考答案' : ''}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: isCorrect ? Colors.green.shade700 : null,
-                    fontWeight: isCorrect ? FontWeight.w600 : null,
+    // 禁掉返回键：进度框只能由打包结束/取消逻辑关闭，
+    // 否则用户按返回提前关掉弹窗后，任务结束时的 pop 会误关掉页面。
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        title: Text(title, style: const TextStyle(fontSize: 16)),
+        content: ValueListenableBuilder<PackProgress>(
+          valueListenable: progress,
+          builder: (context, value, _) {
+            final counts =
+                value.total > 0 ? '${value.done}/${value.total}' : '';
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LinearProgressIndicator(
+                  value: value.total > 0 ? value.fraction : null,
+                  minHeight: 6,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                const SizedBox(height: 12),
+                Text('${value.stage} $counts'),
+                if (value.detail.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(value.detail,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 11, color: Colors.grey.shade600)),
                   ),
-                );
-              }),
-            if (answer != null)
-              Text('答案：${answer}',
-                  style: TextStyle(fontSize: 12, color: Colors.green.shade700)),
-          ],
+              ],
+            );
+          },
         ),
-        trailing: const Icon(Icons.open_in_new, size: 16),
+        actions: [
+          // 写 zip 是本地流式写入，中途取消会留下半截文件，所以此阶段不给取消。
+          ValueListenableBuilder<PackProgress>(
+            valueListenable: progress,
+            builder: (context, value, _) {
+              if (value.stage == '生成 ZIP') return const SizedBox.shrink();
+              return TextButton(onPressed: onCancel, child: const Text('取消'));
+            },
+          ),
+        ],
       ),
     );
-  }
-
-  Map<String, dynamic>? _parseProblem(String? raw) {
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        final content = decoded['content'];
-        if (content is Map) {
-          return {
-            ...content,
-            'problemType': content['problemType'] ?? decoded['problemType'],
-          };
-        }
-        return Map<String, dynamic>.from(decoded);
-      }
-    } catch (_) {}
-    return {'body': raw};
   }
 }

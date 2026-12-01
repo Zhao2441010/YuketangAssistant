@@ -62,8 +62,7 @@ mixin _TimelineMixin on _PresentationPageStateBase {
           }
         }
         // 记录从 timeline 点击的 problemId
-        _timelineProblemId = event.problemId;
-        if (event.problemId != null && !_unlockedProblemIds.contains(event.problemId!)) {
+          if (event.problemId != null && !_unlockedProblemIds.contains(event.problemId!)) {
           _unlockedProblemIds.add(event.problemId!);
         }
         _countdownSeconds = 0;
@@ -72,15 +71,29 @@ mixin _TimelineMixin on _PresentationPageStateBase {
   }
 
   Widget _buildTimelineList() {
+    // 课件下方的「课堂消息」只展示老师的发题记录，其余事件（上课/放映/结束/点名/通知）
+    // 一律不展示——这些事件仍然留在 _timeline 里，只是这里不过滤掉而已。
+    final problems =
+        _timeline.where((event) => event.type == 'problem').toList();
+    if (problems.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 24),
+        child: Center(
+          child: Text(
+            '暂无题目发布',
+            style: TextStyle(color: Colors.grey, fontSize: 12),
+          ),
+        ),
+      );
+    }
     return ListView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       controller: _scrollController,
       padding: const EdgeInsets.all(12),
-      itemCount: _timeline.length,
+      itemCount: problems.length,
       itemBuilder: (context, index) {
-        final event = _timeline[index];
-        return _buildTimelineItem(event);
+        return _buildTimelineItem(problems[index]);
       },
     );
   }

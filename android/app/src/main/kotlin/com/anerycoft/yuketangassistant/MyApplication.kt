@@ -1,4 +1,4 @@
-package com.anerycoft.coursehelper
+package com.anerycoft.yuketangassistant
 
 import android.app.Application
 
