@@ -64,6 +64,58 @@ class _AccountsPageState extends State<AccountsPage> {
     if (result == true) _load();
   }
 
+  List<User> get _validAccounts => _accounts.where((u) => u.status).toList();
+
+  List<User> get _invalidAccounts => _accounts.where((u) => !u.status).toList();
+
+  /// 已失效账号收进折叠区：只留名字 + 重新登录入口，不参与主列表排序。
+  Widget _buildInvalidSection(ThemeData theme) {
+    final invalid = _invalidAccounts;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      color: theme.colorScheme.surfaceContainerLow,
+      child: ExpansionTile(
+        shape: const Border(),
+        leading: Icon(Icons.error_outline,
+            size: 22, color: theme.colorScheme.error),
+        title: Text('已失效 ${invalid.length} 个',
+            style: theme.textTheme.bodyMedium
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        subtitle: const Text('会话已过期，需重新登录后才会参与课程加载',
+            style: TextStyle(fontSize: 11)),
+        children: [
+          for (final user in invalid)
+            ListTile(
+              dense: true,
+              leading: Opacity(
+                opacity: 0.5,
+                child: AvatarWidget(imageUrl: user.avatar, size: 32),
+              ),
+              title: Text(user.name,
+                  style: TextStyle(color: theme.colorScheme.onSurfaceVariant)),
+              subtitle: Text('ID: ${user.uid} · ${user.school}',
+                  style: const TextStyle(fontSize: 11)),
+              trailing: TextButton(
+                onPressed: () => _openLogin('captcha'),
+                child: const Text('重新登录'),
+              ),
+            ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () async {
+                await AccountManager.removeAccounts(invalid.map((u) => u.uid).toList());
+                _load();
+              },
+              icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+              label: const Text('清理全部失效账号'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _showQRCodeLogin() async {
     final result = await Navigator.push(
       context,
@@ -145,22 +197,33 @@ class _AccountsPageState extends State<AccountsPage> {
           ),
         ],
       ),
-      body: _accounts.isEmpty
+      body: Column(
+        children: [
+          if (_invalidAccounts.isNotEmpty)
+            _buildInvalidSection(Theme.of(context)),
+          Expanded(
+            child: _validAccounts.isEmpty
           ? const Center(
               child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                 Icon(Icons.account_circle_outlined, size: 64, color: Colors.grey),
                 SizedBox(height: 12),
-                Text('暂无账号，点击右下角添加', style: TextStyle(color: Colors.grey)),
+                Text('暂无可用账号，点击右下角添加', style: TextStyle(color: Colors.grey)),
               ]),
             )
           : ReorderableListView.builder(
-              itemCount: _accounts.length,
+              itemCount: _validAccounts.length,
               onReorder: (oldIndex, newIndex) async {
                 if (newIndex > oldIndex) newIndex--;
-                await AccountManager.moveAccount(oldIndex, newIndex);
+                // 失效账号已从主列表移出，把可见下标映射回 _accounts 的真实下标。
+                final originals = <int>[
+                  for (var i = 0; i < _accounts.length; i++)
+                    if (_accounts[i].status) i,
+                ];
+                await AccountManager.moveAccount(
+                    originals[oldIndex], originals[newIndex]);
               },
               itemBuilder: (context, index) {
-                final user = _accounts[index];
+                final user = _validAccounts[index];
                 return Card(
                   key: ValueKey(user.uid),
                   margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -208,6 +271,9 @@ class _AccountsPageState extends State<AccountsPage> {
                 );
               },
             ),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => showModalBottomSheet(
           context: context,

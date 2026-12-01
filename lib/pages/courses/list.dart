@@ -23,6 +23,7 @@ class CoursesPageState extends State<CoursesPage> {
   bool _loading = true;
   bool _visible = true;
   Timer? _refreshTimer;
+  Timer? _loadDebounce;
   List<dynamic> _lastOnLesson = [];
   bool _hasInitial = false;
   StreamSubscription? _accountSub;
@@ -30,19 +31,29 @@ class CoursesPageState extends State<CoursesPage> {
   @override
   void initState() {
     super.initState();
-    _loadCourses();
+    _scheduleLoad();
     _accountSub = AccountChangeNotifier().accountChanges.listen((_) {
       _lastOnLesson = [];
       _hasInitial = false;
       // 切号先清空旧账号的列表，避免新账号加载完成前残留上一个账号的课程
       if (mounted) setState(() => _courses = []);
-      _loadCourses();
+      _scheduleLoad();
+    });
+  }
+
+  /// 合并同一瞬间的多次加载请求：登录完成时 initState 与账号变更监听会
+  /// 各触发一次，合并后只发一组 learning_list / on-lesson 请求。
+  void _scheduleLoad() {
+    _loadDebounce?.cancel();
+    _loadDebounce = Timer(const Duration(milliseconds: 150), () {
+      if (mounted) _loadCourses();
     });
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _loadDebounce?.cancel();
     _accountSub?.cancel();
     super.dispose();
   }

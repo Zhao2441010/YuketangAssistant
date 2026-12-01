@@ -43,7 +43,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         // 应用版本号固定为 1.0（pubspec 的 1.0.0+1 仅为 Dart 三段式格式要求）
-        versionName = "1.1"
+        versionName = "1.3"
 
         // 只保留 arm64-v8a 原生库：`--target-platform android-arm64` 只剔掉
         // Flutter 引擎与 Dart 代码，插件 AAR 自带 .so（ML Kit libbarhopper_v3、

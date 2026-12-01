@@ -103,9 +103,11 @@ class AccountManager {
       _accounts[index] = user;
     } else {
       _accounts.add(user);
-      if (!hasActiveSession()) {
-        await setCurrentSession(user.uid);
-      }
+    }
+    // 刚登录完的账号必须成为当前会话，否则界面会继续沿用上一个账号的
+    // 会话与数据（表现为「只登录了一个账号，却显示另一个账号的信息」）。
+    if (fromLogin || !hasActiveSession()) {
+      await setCurrentSession(user.uid);
     }
     _saveAccounts();
     AccountChangeNotifier().notifyAccountChanged();
